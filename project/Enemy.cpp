@@ -57,3 +57,11 @@
 		this->setPositionX(x); 
 		this->setPositionY(y); 
 	}; 
+
+bool Enemy::proposeMove(int&, int&) { return false; }
+bool MoveableEnemy::proposeMove(int& x, int& y) {
+    if(!moveActive) return false;
+    nextPos(rand()%5); // Fifth outcome means waiting this turn.
+    x=getNextPosX(); y=getNextPosY();
+    return x!=getPositionX() || y!=getPositionY();
+}

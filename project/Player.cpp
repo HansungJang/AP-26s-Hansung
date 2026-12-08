@@ -3,7 +3,7 @@
 #include "Player.hpp"
 
 
-		Player::Player(int hp, int oxy, int live, int lightcount, int x, int y) // constructor : initialize player data
+		Player::Player(int hp, int oxy, int /*live*/, int lightcount, int x, int y) // constructor : initialize player data
 		: health(hp), oxygen(oxy), initialLightCount(lightcount), lightcount(lightcount), positionX(x), positionY(y), lighPositionX(x), lightPositionY(y), isAlive(true){}
 		
 
@@ -48,7 +48,8 @@
 		void Player::useItem(int point, char type)
 		{
 			if(type == 'l' || type == 'L') lightcount = point; 
-			if(type == 'a' || type == 'A') oxygen = point; 
+			if(type == 'a' || type == 'A') oxyzenCalculator(point - oxygen);
+            playerStateChange(); 
 		}
 
 		void Player::playerStateChange() // check player state; isAlive & health & oxygen

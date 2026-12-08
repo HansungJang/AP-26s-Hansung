@@ -10,7 +10,8 @@ class Enemy
 		int positionX; 
 		int positionY; 
 	public :
-		Enemy(); 
+		Enemy();
+        virtual bool proposeMove(int& x, int& y); 
 		virtual int givedamage();
 		virtual int getPositionX(); 
         virtual int getPositionY();
@@ -30,7 +31,8 @@ class MoveableEnemy : public Enemy
 	public :
 	MoveableEnemy (int dg, int x, int y); 
 
-	bool getMoveActive();
+	bool proposeMove(int& x, int& y) override;
+    bool getMoveActive();
 	void setMoveActive(bool active);
 
 	int randomDirection(); // 0~3 random direction value calculate function [0: u, 1: l, 2: d, 3: r] 

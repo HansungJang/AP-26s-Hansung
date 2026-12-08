@@ -2,7 +2,7 @@
 
 int main (void)
 {
-    srand(time(0)); // for random move generate seed value; 
+    srand(static_cast<unsigned int>(time(nullptr))); // for random move generate seed value; 
 
 	ControlManager controller; 
 	controller.run();

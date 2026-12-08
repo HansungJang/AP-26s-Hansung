@@ -43,8 +43,4 @@ class Oxygen : public Item
 	public : Oxygen(int x, int y); 
 };
 
-// un-collectible item (제한 시간동안 enemy 공격할 수 있음)
-class PowerPill : public Item 
-{
-	public : PowerPill(); 
-}; 
+ 

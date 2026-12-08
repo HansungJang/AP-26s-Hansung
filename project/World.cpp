@@ -1,4 +1,9 @@
 #include "World.hpp"
+#include <fstream>
+#include <algorithm>
+#include <limits>
+#include <queue>
+#include <utility>
 
 		void World::checkInitialPosition(char character, int x, int y) // check player, enemies, items initial position in map
 		{
@@ -49,24 +54,13 @@
 		}
 
 
-		void World::calculationLightRange(int x, int y)
-		{
-			if(x < 0 || x >= mapSize || y < 0 || y >= mapSize) return; 
-			
-			if(lightmap[y][x] == ' ') lightmap[y][x] = map[y][x]; 
-			// clalculate vision range size 
-			if(y - 1 < 0 || x - 1 <0) return;
-				if(lightmap[y][ x-1 ] == ' ' && inBounds(y, x-1)) lightmap[y][x -1 ] = map[y][x-1]; // l
-				if(lightmap[y-1][x-1] == ' ' && inBounds(y-1, x-1)) lightmap[y-1][x-1] = map[y-1][x-1]; // lu  
-				if(lightmap[y-1][x] == ' ' && inBounds(y-1, x)) lightmap[y-1][x] = map[y-1][x]; // u
-			if(y+1 >= mapSize || x+1 >= mapSize) return; 
-				if(lightmap[y-1][x+1] == ' ' && inBounds(y-1, x+1)) lightmap[y-1][x+1] = map[y-1][x+1]; // ru
-				if(lightmap[y][x+1] == ' ' && inBounds(y, x+1)) lightmap[y][x+1] = map[y][x+1]; // r  
-				if(lightmap[y+1][x+1] == ' ' && inBounds(y+1, x+1)) lightmap[y+1][x+1] = map[y+1][x+1]; // rd
-				if(lightmap[y+1][x] == ' ' && inBounds(y+1, x)) lightmap[y+1][x] = map[y+1][x]; // d  
-				if(lightmap[y+1][x-1] == ' ' && inBounds(y+1, x-1)) lightmap[y+1][x-1] = map[y+1][x-1]; // ld
+void World::calculationLightRange(int x, int y)
+{
+    if (!map || !lightmap) return;
+    for (int dy=-1; dy<=1; ++dy) for (int dx=-1; dx<=1; ++dx)
+        if (inBounds(x+dx,y+dy)) lightmap[y+dy][x+dx] = map[y+dy][x+dx];
+}
 
-		}
 
 		void World::checkEnemystate()
 		{
@@ -141,13 +135,9 @@
 			return nullptr; 
 		}
 
-		World::World(string file) : player_data(MAX_HEALTH, MAX_OXYGEN, INIT_LIVES, DEFAULTLIGHTCOUNT), mapSize(0), map(nullptr), isRestart(false)
-		{
-			start_splash_screen(); 
-			enemyContainer.clear(); 
-			this->filepath = file; 
-			load_level(); 
-		}
+World::World(string file) : player_data(MAX_HEALTH, MAX_OXYGEN, INIT_LIVES, DEFAULTLIGHTCOUNT), filepath(file) {}
+World::~World() { mapDelete(); }
+
 		
 		void World::start_splash_screen(void) 
 		{
@@ -155,135 +145,101 @@
 			cout << "Enter commands and enjoy! (press q to quit at all times)"<<endl<<endl;
  		}
 
-		bool World::load_level() // a routine to load a level map from a file
-		{
+bool World::load_level()
+{
+    // Validate the entire file before replacing the current level.
+    ifstream input(filepath);
+    vector<string> rows;
+    string row;
+    while (getline(input, row)) {
+        if (!row.empty() && row.back() == '\r') row.pop_back();
+        rows.push_back(row);
+    }
+    if (!input.eof() || rows.empty() || rows.size() > 1000) {
+        cout << "Cannot read map (maximum size: 1000).\n"; return false;
+    }
+    int players = 0, flags = 0, spawnX = 0, spawnY = 0;
+    const int size = static_cast<int>(rows.size());
+    for (int y = 0; y < size; ++y) {
+        if (rows[y].size() != rows.size()) {
+            cout << "Map must be square.\n"; return false;
+        }
+        for (int x = 0; x < size; ++x) {
+            char& c = rows[y][x];
+            if (string("pPoOxXmMlLaAF").find(c) == string::npos) {
+                cout << "Unknown map tile.\n"; return false;
+            }
+            if (c == 'P' || c == 'p') { ++players; spawnX = x; spawnY = y; c = 'p'; }
+            if (c == 'F') ++flags;
+        }
+    }
+    if (players != 1 || flags > 1) {
+        cout << "Map needs exactly one player and at most one flag.\n"; return false;
+    }
+    // Reject unreachable objectives; random objectives use this same reachable area.
+    vector<vector<bool>> visited(size, vector<bool>(size, false));
+    queue<pair<int,int>> pending;
+    pending.push({spawnX, spawnY}); visited[spawnY][spawnX] = true;
+    int reachableEmpty = 0; bool reachableFlag = false;
+    const int dx[] = {1,-1,0,0}, dy[] = {0,0,1,-1};
+    while (!pending.empty()) {
+        const auto [x,y] = pending.front(); pending.pop();
+        if (rows[y][x] == 'o' || rows[y][x] == 'O') ++reachableEmpty;
+        if (rows[y][x] == 'F') reachableFlag = true;
+        for (int d=0; d<4; ++d) {
+            int nx=x+dx[d], ny=y+dy[d];
+            if (nx<0 || ny<0 || nx>=size || ny>=size || visited[ny][nx] || rows[ny][nx]=='x' || rows[ny][nx]=='X') continue;
+            visited[ny][nx]=true; pending.push({nx,ny});
+        }
+    }
+    if ((flags == 1 && !reachableFlag) || (flags == 0 && reachableEmpty == 0)) {
+        cout << "Map has no reachable objective.\n"; return false;
+    }
+    mapDelete(); enemyDelete(); player_data.playerReset(); isClearStage = false;
+    mapSize = size;
+    map = new char*[size]{};
+    lightmap = new char*[size]{};
+    for (int y=0; y<size; ++y) {
+        map[y] = new char[size];
+        copy(rows[y].begin(), rows[y].end(), map[y]);
+        for (int x=0; x<size; ++x) checkInitialPosition(map[y][x],x,y);
+    }
+    // initialLightMap owns allocation of the visibility rows.
+    delete[] lightmap; lightmap = nullptr;
+    initialLightMap();
+    if (flags == 0) {
+        vector<pair<int,int>> candidates;
+        for (int y=0; y<size; ++y) for (int x=0; x<size; ++x)
+            if (visited[y][x] && (map[y][x]=='o' || map[y][x]=='O')) candidates.push_back({x,y});
+        const auto [x,y] = candidates[static_cast<size_t>(rand()) % candidates.size()];
+        map[y][x]='F';
+    }
+    itemRandomPlace(3); updateCurrentState();
+    cout << "Map Load Complete\n";
+    return true;
+}
 
-			// Implementation for loading level
-			FILE* file = NULL;
-			const char* filename = this->filepath.c_str(); 
-			int currLength = 0; 
-			int character; 
 
-			int curr_charater_size = 0;
-			string currString  = ""; 
-
-			file = fopen(filename, "r"); 
-
-			if(file == NULL || file == nullptr) 
-			{
-				cout << "File Path Somthing Wrong ... (Check file path)" << endl; 
-				return false; 
-			}
+void World::itemRandomPlace(int num)
+{
+    vector<pair<int,int>> cells;
+    for(int y=0;y<mapSize;++y) for(int x=0;x<mapSize;++x)
+        if(map[y][x]=='o' || map[y][x]=='O') cells.push_back({x,y});
+    while(num-- > 0 && !cells.empty()) {
+        size_t index=static_cast<size_t>(rand()) % cells.size();
+        const auto [x,y]=cells[index];
+        map[y][x]=itemType[rand()%2];
+        cells.erase(cells.begin()+static_cast<ptrdiff_t>(index));
+    }
+    updateCurrentState();
+}
 
 
-			while((character = fgetc(file)) != EOF)
-			{
-				if(character == '\r') continue; 
-				if(character == '\0' || character == '\n')
-				{
-					if((currLength == 0 && mapSize == 0) || isRestart)
-					{
-						mapSize = curr_charater_size; 
-						map = new char*[mapSize]; 
-						isRestart = false; 
-					}
-					// 에러 처리 
+void World::flagRandomPlace()
+{
+    // Objectives are placed once by load_level(), after reachability validation.
+}
 
-					if(curr_charater_size != mapSize) 
-					{
-						cout << "Map data is un-unify ... (check file map)" << endl; 
-						return false;
-					}
-				
-					map[currLength]  = new char[mapSize + 1]; 
-					copy(currString.begin(), currString.end(), map[currLength]);
-					map[currLength][mapSize] = '\0'; 
-					curr_charater_size = 0; 
-					currLength += 1;
-					currString = "";
-					continue; 
-				}	
-				// 읽는 문자 저장하는 변수 
-				// 문자열 dynamic 으로 문자열 만들어서 문자하나씩 넣어야함 
-				if(character == 'p' || character == 'P')
-				{
-					checkInitialPosition('p', currString.size(), currLength);
-				}
-
-				// enemy, item 초기 위치 확인
-				if(character == 'M') // movable
-				{
-					checkInitialPosition('M', currString.size(), currLength);
-				}
-				
-				if(character == 'm') // fixed
-				{
-					checkInitialPosition('m', currString.size(), currLength);
-				}
-
-
-				currString.push_back(character);
-				curr_charater_size += 1; 
-			}
-
-			if(currString != "" )
-			{
-					map[currLength]  = new char[mapSize + 1]; 
-					copy(currString.begin(), currString.end(), map[currLength]);
-					map[currLength][mapSize] = '\0'; 
-					curr_charater_size = 0; 
-					currLength += 1;
-					currString = "";
-			}
-
-			fclose(file); 
-			cout << "Map Load Complete" << endl; 
-
-			initialLightMap(); 
-
-			return true; 
-		}
-
-		void World::itemRandomPlace(int num)
-		{
-			// random place 
-			// step 1. use mapsize ; select random 2 position 
-			// step 2. check avilable position through map 
-			// step 3. use rand function select item type 
-			// step 4. place item int map & lightmap(if they are activated)
-			while(num > 0) 
-			{
-				int randomPosX,  randomPosY =  0; 
-				generatoRandPos(randomPosX, randomPosY); 
-				if(map[randomPosY][randomPosX] == 'o' || map[randomPosY][randomPosX] == 'O')
-				{
-					char newItem = itemType[rand() % 2]; 
-					if(lightmap[randomPosY][randomPosX] == map[randomPosY][randomPosX]) lightmap[randomPosY][randomPosX] = newItem; 
-					map[randomPosY][randomPosX] = newItem; 
-					num--; 
-				}
-			}
-		}
-
-		void World::flagRandomPlace()
-		{
-			bool flagisPlaced = false; 
-
-			do
-			{
-				int randomPosX,  randomPosY =  0; 
-				generatoRandPos(randomPosX, randomPosY); 
-				
-				if(map[randomPosY][randomPosX] == 'o' || map[randomPosY][randomPosX] == 'O')
-				{
-					if(lightmap[randomPosY][randomPosX] == map[randomPosY][randomPosX]) lightmap[randomPosY][randomPosX] = 'F';
-					map[randomPosY][randomPosX] = 'F'; 
-					flagisPlaced = true; 
-				}
-
-			}
-			while(!flagisPlaced); 
-		}
 
 		void World::storeItem(char item, int posX, int posY)
 		{
@@ -304,59 +260,44 @@
 		}
 
 
-		void World::mapDelete() 
-		{
-			for(int i =0; i < mapSize; i++) 
-			{
-				delete[] map[i]; 
-				delete[] lightmap[i]; 
-			}
+void World::mapDelete()
+{
+    for(int i=0;i<mapSize;++i) {
+        if(map) delete[] map[i];
+        if(lightmap) delete[] lightmap[i];
+    }
+    delete[] map; delete[] lightmap;
+    map=nullptr; lightmap=nullptr; mapSize=0;
+}
 
-			delete[] map; 
-			delete[] lightmap; 
-			map = nullptr; 
-			lightmap = nullptr; 
-			mapSize = 0; 
-		}
 
-		void World::itemDelete(){itemContainer.clear();}
+		void World::itemDelete(){itemContainer.clear(); lightitem=0; oxygenitem=0;}
 		void World::enemyDelete(){ enemyContainer.clear();}
 
-		void World::gameReset()
-		{
-			char input; 
-			cout << "Are You Sure want to Restart ? [y / n] :  "; 
-			cin >> input; 
-		
-			if(input == 'n' || input == 'N') return; 
-			isRestart = true; 
-			cin.ignore();
+void World::gameReset()
+{
+    cout << "Restart current level? [y/n]: ";
+    string answer;
+    if (getline(cin,answer) && (answer=="y" || answer=="Y")) restoreLevel();
+}
+void World::restoreLevel()
+{
+    if(load_level()) itemDelete();
+}
 
 
-			mapDelete();
-			enemyDelete();
-			itemDelete();
-			player_data.playerReset();
-			if(!load_level()) 
-			{
-				cout << "Map Load Fail ... " << endl; 
-				exit(1);
-			}
-		}
+bool World::filePathChange(string newFile)
+{
+    string previous=filepath; filepath=newFile;
+    if(load_level()) {
+        const size_t slash=newFile.find_last_of("/\\");
+        const string name=newFile.substr(slash==string::npos ? 0 : slash+1);
+        if(name.size()==8 && name.substr(0,3)=="Map" && name.substr(4)==".txt" && name[3]>='0' && name[3]<='2') stagelevel=name[3]-'0';
+        return true;
+    }
+    filepath=previous; return false;
+}
 
-		void World::filePathChange(string newFile)
-		{
-			this->filepath = newFile; 
-			
-			mapDelete();
-			enemyContainer.clear(); 
-			player_data.playerReset();
-			if(!load_level()) 
-			{
-				cout << "Map Load Fail ... " << endl; 
-				exit(1);
-			}		
-		}
 
 		void World::render_screen(void)
 		{
@@ -397,8 +338,6 @@
 			bool checkPlayerMove = checkPosition(next_x, next_y); 
 			bool checkPlayerState = getPlayerCurrentState(); 
 
-			Enemy* enemy; 
-			Item* item; 
 
 			if(map == nullptr || lightmap == nullptr || !checkPlayerState) return;
 
@@ -412,19 +351,13 @@
 
 			if (target == 'x' || target == 'X') return;
 			// if enemy 충돌 -> damage 연산 호출 (player가 이동한 경우)
-			if(target == 'm' || target == 'M') 
-			{
-				enemy = findEnemy(next_x, next_y);
-				player_data.takeDamage(findDamage(next_x, next_y)); 
-
-				if(getPlayerCurrentState()) // player가 살아있는 상태에서만 enemy 위치 update
-				{
-					// enemy 위치 update 
-					enemy->setPositionX(curr_x);
-					enemy->setPositionY(curr_y);
-				}
-
-			}
+            if(target == 'm' || target == 'M') {
+                player_data.takeDamage(findDamage(next_x,next_y));
+                enemyContainer.erase(remove_if(enemyContainer.begin(),enemyContainer.end(),
+                    [=](const auto& enemy){return enemy->getPositionX()==next_x && enemy->getPositionY()==next_y;}),enemyContainer.end());
+                map[next_y][next_x]='o';
+                if(!getPlayerCurrentState()) return;
+            }
 
 			if(target == 'l' || target == 'L' || target == 'a' || target == 'A')
 			{
@@ -440,7 +373,8 @@
 
 			if(target == 'F')
 			{
-				isClearStage = true; 
+				isClearStage = true;
+                map[next_y][next_x] = 'o'; 
 			}
 
 			if(checkPlayerMove && getPlayerCurrentState()) 
@@ -464,14 +398,15 @@
 
 		void World::LightMove(int input_x, int input_y)
 		{
-			int curr_count = player_data.getLightCount(); 
+			if (!map || !player_data.getIsAlive()) return;
+            int curr_count = player_data.getLightCount(); 
 			if(curr_count <= 0) return; 
 			curr_count-= 1; 
 			player_data.setLightCount(curr_count);
 
 			// step 1. 현재 light 좌표 가지고 와야함 (player)
-			int next_lightX = player_data.getLightPositionX() + input_x; 
-			int next_lightY = player_data.getLightPositionY() + input_y; 
+			int next_lightX = player_data.getPositionX() + input_x; 
+			int next_lightY = player_data.getPositionY() + input_y; 
 			if(next_lightX < 0 || next_lightX >= mapSize) return; 
 			if(next_lightY < 0 || next_lightY >= mapSize) return; 
 
@@ -479,52 +414,35 @@
 			player_data.setLightPositionY(next_lightY);  
 			
 			// step 2. 입력만큼 이동 
-			calculationLightRange(next_lightX, next_lightY); 
+			calculationLightRange(next_lightX, next_lightY);
+            checkEnemystate(); 
 			return; 
 		}
 
 
-		void World::enemyMove()
-		{
-			// exception handle 
-			if(map == nullptr || !player_data.getIsAlive()) return; 
+void World::enemyMove()
+{
+    if(!map || !player_data.getIsAlive()) return;
+    checkEnemystate();
+    for(auto it=enemyContainer.begin(); it!=enemyContainer.end();) {
+        Enemy& enemy=**it;
+        const int oldX=enemy.getPositionX(), oldY=enemy.getPositionY();
+        int nextX=oldX, nextY=oldY;
+        if(!enemy.proposeMove(nextX,nextY) || !inBounds(nextX,nextY)) {++it; continue;}
+        // Check the player before terrain: their tile is 'p', not open water.
+        if(checkCollideEnemy(player_data.getPositionX(),player_data.getPositionY(),nextX,nextY)) {
+            player_data.takeDamage(enemy.givedamage());
+            map[oldY][oldX]='o'; it=enemyContainer.erase(it);
+            if(!player_data.getIsAlive()) break;
+            continue;
+        }
+        // Enemies cannot displace objectives, items, or other enemies.
+        if(map[nextY][nextX]!='o' && map[nextY][nextX]!='O') {++it; continue;}
+        map[oldY][oldX]='o'; map[nextY][nextX]='M';
+        enemy.setPositionX(nextX); enemy.setPositionY(nextY); ++it;
+    }
+}
 
-			for(const auto& enemy : enemyContainer)
-			{
-				auto* movingEnemy = dynamic_cast<MoveableEnemy*>(enemy.get()); // type identify 
-				if(movingEnemy == nullptr) continue; 
-				if(!movingEnemy->getMoveActive()) continue; // 발견 안된 enemy는 이동하지 않음
-
-				int nextdir = movingEnemy->randomDirection(); 
-				movingEnemy->nextPos(nextdir); 
-
-				const int oldX = movingEnemy->getPositionX(); 
-				const int oldY = movingEnemy->getPositionY(); 
-				int nextX = movingEnemy->getNextPosX(); 
-				int nextY = movingEnemy->getNextPosY(); 
-				int playerX = player_data.getPositionX(); 
-				int playerY = player_data.getPositionY();
-				
-				if(!inBounds(nextX, nextY)) continue;
-				if(findItem(nextX, nextY) != nullptr) continue; // item이 있는 경우 이동 막음
-				if(findEnemy(nextX, nextY) != nullptr) continue; // 다른 enemy와 충돌여부
- 				if(!checkPosition(nextX, nextY)) continue; // 이동가능 여부 
-
-				// player와 충돌여부 
-				if(checkCollideEnemy(playerX, playerY, nextX, nextY))
-				   {
-						player_data.takeDamage(movingEnemy->givedamage());
-						if (!player_data.getIsAlive()) return; 
-						continue;
-				   }
-
-
-				swap(map[oldY][oldX], map[nextY][nextX]); 
-
-				movingEnemy->move(); 
-
-			}
-		}
 
 		int World::findDamage(int x, int y)
 		{
@@ -543,58 +461,29 @@
 			return damage;  
 		}
 
-		void World::chooseItem()
-		{
-			int input = 0;
-			char userInput; 
-			
-			if(lightitem + oxygenitem <= 0) 
-			{
-				cout << "Now your Items are all used ... sorry! " << endl; 
-				return;
-			}
+void World::chooseItem()
+{
+    cout << "Battery: " << lightitem << ", Oxygen: " << oxygenitem
+         << "\nUse item [0: back, 1: battery, 2: oxygen]: ";
+    string choice; if(!getline(cin,choice)) return;
+    if(choice=="1") useItem('l');
+    else if(choice=="2") useItem('a');
+    else if(choice!="0") cout << "Invalid selection.\n";
+}
 
-			cout << "You can use these Items : " << endl;
-			cout << "- #1. Light (=battery recharge) : " << lightitem << endl;
-			cout << "- #2. Air (=oxygen recharge) : " << oxygenitem << endl << endl;
 
-			cout << "Insert your itemtype ( back: 0, Light: 1, Oxygen: 2 ): ";
-			cin >> input;
-			cin.ignore();
+void World::useItem(char type)
+{
+    for(auto it=itemContainer.begin();it!=itemContainer.end();++it) {
+        if((*it)->getType()!=type) continue;
+        player_data.useItem((*it)->getPoint(),type);
+        itemContainer.erase(it);
+        if(type=='l') --lightitem; else if(type=='a') --oxygenitem;
+        return;
+    }
+    cout << "No item of that type.\n";
+}
 
-			switch(input)
-			{
-			case 0:
-				return;
-			case 1:
-				useItem('l');
-				lightitem--; 
-				return;
-			case 2:
-				useItem('a');
-				oxygenitem--;
-				return;
-			default:
-				cout << "Invalid item selection." << endl;
-				return;
-			}
-		}
-
-		void World::useItem(char type)
-		{
-			int itemIndex =0; 
-			for(const auto& item : itemContainer)
-			{
-				if(type == item->getType())
-				{
-					player_data.useItem(item->getPoint(), type);
-					item->setIsused(true); 
-					itemContainer.erase(itemContainer.begin() + itemIndex); 
-					break; 
-				}
-				itemIndex++; 
-			}
-		}
 
 		bool World::checkCollideEnemy(int playerX, int playerY, int enemyX, int enemyY)
 		{
@@ -605,25 +494,20 @@
 			return collide; 
 		}
 
-		void World::checkstageClear()  // 스테이지 종료 확인 
-		{
-			if(isClearStage)
-			{
-				mapDelete(); 
-				enemyDelete();
-				player_data.playerReset();  
-			}
-		}
+void World::checkstageClear() {}
 
-		void World::stageUpgrade()
-		{
-			if(isClearStage)
-			{
-				stagelevel++; 
-				filepath = "Map/Map" + std::to_string(stagelevel) + ".txt";				filePathChange(filepath); 
- 				isClearStage = false; 
-			}
-		}
+
+bool World::stageUpgrade()
+{
+    if(!isClearStage) return false;
+    // Resolve subsequent maps beside the chosen starting map.
+    const size_t slash=filepath.find_last_of("/\\");
+    const string directory=slash==string::npos ? "" : filepath.substr(0,slash+1);
+    const int nextStage=stagelevel+1;
+    if(!filePathChange(directory+"Map"+to_string(nextStage)+".txt")) return false;
+    stagelevel=nextStage; return true;
+}
+
 
 		bool World::getStageClear(){return isClearStage;}
 		int  World::getCurrStagelevel(){return stagelevel;} 
@@ -644,7 +528,8 @@
 		
 		void World::generatoRandPos(int& posX, int& posY)
 		{
-			posX = rand() % mapSize;
+			if(mapSize<=0) {posX=posY=-1; return;}
+            posX = rand() % mapSize;
 			posY = rand() % mapSize; 
 		}
 
